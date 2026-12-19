@@ -1,0 +1,13 @@
+.DS_Store
+._*
+
+articles
+output
+.workbuddy
+
+*.pdf
+
+.venv/
+.ruff_cache/
+__pycache__/
+*.pyc
