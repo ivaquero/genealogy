@@ -7,6 +7,9 @@ by line, children just have to follow parents in the file. Persons can be
 repeated as long as they keep the same name or id. An example is given in the
 file LouisXIVfamily.txt.
 
+A CSV file (name ending in .csv) is also accepted: one row per person with a
+header row, see LouisXIVfamily.csv and README.md for the columns.
+
 This script outputs a graph descriptor in DOT format. To make the image
 containing the graph, you will need a graph drawer such as GraphViz.
 
@@ -21,6 +24,7 @@ Louis XIV and saving the image in LouisXIVfamily.png.
 """
 
 import argparse
+import csv
 import re
 
 
@@ -38,14 +42,15 @@ class Person:
     """
 
     def __init__(self, desc):
+        self.name = ""
         self.attr = {}
         self.parents = []
         self.households = []
 
         desc = desc.strip()
         if desc.endswith(")") and "(" in desc:
-            self.name, attr = desc[:-1].rsplit("(", 1)
-            self.name = self.name.strip()
+            name, attr = desc[:-1].rsplit("(", 1)
+            self.name = name.strip()
             attr = (x.strip() for x in attr.split(","))
             for a in attr:
                 if "=" in a:
@@ -55,7 +60,20 @@ class Person:
                     self.attr[a] = True
         else:
             self.name = desc
+        self._finish()
 
+    @classmethod
+    def from_attributes(cls, name, attr):
+        """Creates a person from a name and an attribute mapping."""
+        person = cls.__new__(cls)
+        person.name = name.strip()
+        person.attr = dict(attr)
+        person.parents = []
+        person.households = []
+        person._finish()
+        return person
+
+    def _finish(self):
         if "id" in self.attr:
             self.id = str(self.attr["id"])
             if not re.fullmatch(r"[0-9A-Za-z_]+", self.id):
@@ -75,8 +93,9 @@ class Person:
 
     def graphviz(self):
         label = self.name
-        if "surname" in self.attr:
-            label += "\\n« " + str(self.attr["surname"]) + "»"
+        for key in ("surname", "title"):
+            if key in self.attr:
+                label += "\\n« " + str(self.attr[key]) + "»"
         if "birthday" in self.attr:
             label += "\\n" + str(self.attr["birthday"])
             if "deathday" in self.attr:
@@ -129,12 +148,12 @@ class Family:
         self.households = []
         self._name_ids = {}
 
-    def add_person(self, string):
-        """Adds a person to self.everybody, or update his/her info if this
-        person already exists.
+    def add_person(self, person):
+        """Adds a person to self.everybody, or updates their info if this
+        person already exists. 'person' is a description string or a Person.
 
         """
-        p = Person(string)
+        p = person if isinstance(person, Person) else Person(person)
         key = p.id
 
         if not key:
@@ -215,6 +234,103 @@ class Family:
                 else:
                     p = self.add_person(line)
                     h.parents.append(p)
+
+    def populate_csv(self, f):
+        """Reads a CSV family file: one row per person, with a header row.
+
+        The header must contain a 'name' column. Optional columns: 'id',
+        'gender' (M or F), 'spouse', 'father' and 'mother' (id or name of
+        another person). Every other column becomes a person attribute such
+        as birthday, deathday, title, surname, notes or unique.
+
+        """
+        reader = csv.reader(f)
+        try:
+            header = next(reader)
+        except StopIteration:
+            raise ValueError("CSV file is empty") from None
+
+        columns = [c.strip().lower() for c in header]
+        if any(not c for c in columns):
+            raise ValueError("CSV header has an empty column name")
+        for c in columns:
+            if columns.count(c) > 1:
+                raise ValueError(f'CSV header has duplicate column "{c}"')
+        if "name" not in columns:
+            raise ValueError('CSV header must include a "name" column')
+
+        structural = {"name", "id", "gender", "spouse", "father", "mother"}
+        rows = []
+        for raw in reader:
+            lineno = reader.line_num
+            extra = [x for x in raw[len(columns) :] if x.strip()]
+            if extra:
+                raise ValueError(f"CSV line {lineno}: more fields than header columns")
+            raw = (raw + [""] * len(columns))[: len(columns)]
+            cells = dict(zip(columns, (_csv_text(x) for x in raw), strict=True))
+            if not any(cells.values()):
+                continue
+            if not cells["name"]:
+                raise ValueError(f"CSV line {lineno}: missing name")
+
+            attrs = {
+                col: value
+                for col, value in cells.items()
+                if value and col not in structural
+            }
+            gender = cells.get("gender", "").upper()
+            if gender:
+                if gender not in ("M", "F"):
+                    raise ValueError(
+                        f"CSV line {lineno}: gender must be M or F, "
+                        f'got "{cells["gender"]}"'
+                    )
+                attrs[gender] = True
+            if cells.get("id"):
+                attrs["id"] = cells["id"]
+            try:
+                p = self.add_person(Person.from_attributes(cells["name"], attrs))
+            except ValueError as exc:
+                raise ValueError(f"CSV line {lineno}: {exc}") from None
+            rows.append((lineno, p, cells))
+
+        for lineno, p, cells in rows:
+            if cells.get("spouse"):
+                self.get_union(p, self._csv_person(cells["spouse"]))
+            father = cells.get("father", "")
+            mother = cells.get("mother", "")
+            if father or mother:
+                if not (father and mother):
+                    raise ValueError(
+                        f'CSV line {lineno} ("{p.name}"): '
+                        "father and mother must both be set"
+                    )
+                h = self.get_union(self._csv_person(father), self._csv_person(mother))
+                p.parents = h.parents
+                if p not in h.kids:
+                    h.kids.append(p)
+
+    def get_union(self, a, b):
+        """Returns the household of persons a and b, creating it if needed."""
+        for h in self.households:
+            if frozenset(h.parents) == {a, b}:
+                return h
+        h = Household()
+        h.parents = [a, b]
+        self.add_household(h)
+        return h
+
+    def _csv_person(self, ref):
+        """Returns the person referenced by id or name in a CSV cell.
+
+        A name that matches nobody yet defines a new person, like a parent
+        line does in the text format.
+
+        """
+        person = self.find_person(ref)
+        if person is None:
+            person = self.add_person(Person.from_attributes(ref, {}))
+        return person
 
     def find_first_ancestor(self):
         """Returns the first ancestor found.
@@ -377,11 +493,16 @@ class Family:
         print("}")
 
 
+def _csv_text(value):
+    """Trims a CSV cell and converts real line breaks to DOT \\n escapes."""
+    return value.strip().replace("\r\n", "\n").replace("\n", "\\n")
+
+
 def main():
     """Entry point of the program when called as a script."""
     # Parse command line options
     parser = argparse.ArgumentParser(
-        description="Generates a family tree graph from a simple text file"
+        description="Generates a family tree graph from a text or CSV file"
     )
     parser.add_argument(
         "-a",
@@ -392,7 +513,7 @@ def main():
     parser.add_argument(
         "input",
         metavar="INPUTFILE",
-        help="the formatted text file representing the family",
+        help="family file: the simple text format, or a CSV file",
     )
     args = parser.parse_args()
 
@@ -401,8 +522,11 @@ def main():
         family = Family()
 
         # Populate the family
-        with open(args.input, encoding="utf-8") as f:
-            family.populate(f)
+        with open(args.input, encoding="utf-8-sig", newline="") as f:
+            if args.input.lower().endswith(".csv"):
+                family.populate_csv(f)
+            else:
+                family.populate(f)
 
         # Find the ancestor from whom the tree is built
         if args.ancestor:

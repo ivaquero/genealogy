@@ -1,0 +1,12 @@
+﻿name,id,gender,birthday,deathday,title,spouse,father,mother
+Louis XIV,,M,1638-09-05,1715-09-01,,Marie-Thérèse d'Autriche,,
+Marie-Thérèse d'Autriche,,F,,,,Louis XIV,,
+Louis de France,Louis1661,M,1661-11-01,1711-04-14,,Marie Anne Christine de Bavière,Louis XIV,Marie-Thérèse d'Autriche
+Marie-Thérèse de France,,F,1667,1672,la Petite Madame,,Louis XIV,Marie-Thérèse d'Autriche
+Philippe-Charles de France,,M,1668-08-05,,Duc d'Anjou,,Louis XIV,Marie-Thérèse d'Autriche
+Marie Anne Christine de Bavière,,F,,,,Louis1661,,
+Louis de France,Louis1682,M,1682,1712-02-19,duc de Bourgogne,Marie-Adélaïde de Savoie,Louis1661,Marie Anne Christine de Bavière
+Philippe,,M,1683,1746,roi d'Espagne sous le nom de Philippe V,,Louis1661,Marie Anne Christine de Bavière
+Charles,,M,1686-07-31,,,,Louis1661,Marie Anne Christine de Bavière
+Marie-Adélaïde de Savoie,,F,,1712-02-12,,Louis1682,,
+Louis XV,LouisXV,M,1710-02-15,1774-05-10,,,Louis1682,Marie-Adélaïde de Savoie

@@ -5,9 +5,6 @@ description = "Creates family tree graphs in DOT format from simple text files"
 requires-python = ">=3.14"
 dependencies = []
 
-[dependency-groups]
-dev = ["ruff>=0.17.8"]
-
 [tool.uv]
 package = false
 

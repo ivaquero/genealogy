@@ -11,6 +11,7 @@ from genealogy import Family, Person
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "genealogy.py"
 EXAMPLE = ROOT / "LouisXIVfamily.txt"
+CSV_EXAMPLE = ROOT / "LouisXIVfamily.csv"
 
 
 def build(*lines):
@@ -28,10 +29,10 @@ def dot_output(fam, ancestor):
     return out.getvalue()
 
 
-def run_cli(content, *args):
+def run_cli(content, *args, suffix=".txt"):
     """Run the script on a family file and return the completed process."""
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "family.txt"
+        path = Path(tmp) / f"family{suffix}"
         path.write_text(content, encoding="utf-8")
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args, str(path)],
@@ -217,6 +218,132 @@ class CliErrorTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(res.stdout.startswith("digraph {"))
         self.assertTrue(res.stdout.rstrip().endswith("}"))
+
+
+class CsvTest(unittest.TestCase):
+    def build_csv(self, *lines):
+        fam = Family()
+        fam.populate_csv(io.StringIO("\n".join(lines) + "\n"))
+        return fam
+
+    def test_example_csv_renders_tree_and_titles(self):
+        fam = Family()
+        with open(CSV_EXAMPLE, encoding="utf-8-sig", newline="") as f:
+            fam.populate_csv(f)
+        self.assertEqual(len(fam.everybody), 11)
+        self.assertEqual(len(fam.households), 3)
+        out = dot_output(fam, fam.find_person("Louis XIV"))
+        self.assertIn(
+            'p_LouisXIV[label="Louis XIV\\n1638-09-05 † 1715-09-01"',
+            out,
+        )
+        self.assertIn("« la Petite Madame»", out)
+        self.assertIn("« Duc d'Anjou»", out)
+        self.assertIn("« duc de Bourgogne»", out)
+        self.assertIn("« roi d'Espagne sous le nom de Philippe V»", out)
+        self.assertEqual(
+            [p.name for p in fam.find_person("LouisXV").parents],
+            ["Louis de France", "Marie-Adélaïde de Savoie"],
+        )
+
+    def test_surname_and_title_are_displayed(self):
+        fam = self.build_csv(
+            "name,gender,surname,title",
+            "Louis XIV,M,Capétien,roi de France",
+        )
+        out = dot_output(fam, fam.find_person("Louis XIV"))
+        self.assertIn("« Capétien»", out)
+        self.assertIn("« roi de France»", out)
+
+    def test_quoted_cells_and_skipped_blank_lines(self):
+        fam = self.build_csv(
+            "name,gender,notes,spouse,father,mother",
+            'Jean,M,"note, with comma",Marie,,',
+            "",
+            "Marie,F,,Jean,,",
+            '"Jean, fils",M,,,Jean,Marie',
+        )
+        jean = fam.find_person("Jean")
+        self.assertEqual(jean.attr["notes"], "note, with comma")
+        self.assertEqual(len(jean.households), 1)
+        fils = fam.find_person("Jean, fils")
+        self.assertEqual([p.name for p in fils.parents], ["Jean", "Marie"])
+        self.assertIn('p_Jeanfils[label="Jean, fils"', dot_output(fam, jean))
+
+    def test_repeated_rows_add_a_second_spouse(self):
+        fam = self.build_csv(
+            "name,gender,spouse",
+            "A,M,B",
+            "A,M,C",
+            "B,F,A",
+            "C,F,A",
+        )
+        a = fam.find_person("A")
+        self.assertEqual(len(a.households), 2)
+        self.assertEqual(len(fam.households), 2)
+
+    def test_references_by_id_and_unknown_names(self):
+        fam = self.build_csv(
+            "name,id,gender,father,mother",
+            "Fils,,M,pere,mere",
+            "Père,pere,M,,",
+        )
+        fils = fam.find_person("Fils")
+        self.assertEqual([p.name for p in fils.parents], ["Père", "mere"])
+        self.assertEqual(len(fam.everybody), 3)
+
+    def test_newline_in_quoted_cell_becomes_dot_escape(self):
+        fam = self.build_csv(
+            "name,gender,spouse",
+            '"A\nB",M,C',
+            r"C,F,A\nB",
+        )
+        a = fam.find_person(r"A\nB")
+        self.assertIsNotNone(a)
+        self.assertIn('p_AnB[label="A\\nB"', dot_output(fam, a))
+        self.assertEqual(len(fam.households), 1)
+
+    def test_csv_header_is_case_insensitive(self):
+        fam = self.build_csv("Name,Gender", "Alice,F")
+        self.assertTrue(fam.find_person("Alice").attr["F"])
+
+    def test_csv_errors_report_line_numbers(self):
+        cases = [
+            ("", "CSV file is empty"),
+            ("name,\nAlice,", "empty column name"),
+            ("name,name\nA,B", 'duplicate column "name"'),
+            ("id,gender\nA,M", 'must include a "name" column'),
+            ("name,gender\n,M", "missing name"),
+            ("name,gender\nA,X", "gender must be M or F"),
+            ("name\nA,B", "more fields than header"),
+            ("name,father\nKid,Parent", "father and mother must both be set"),
+            ("name,id\nA,bad id", "invalid id"),
+        ]
+        for content, message in cases:
+            with (
+                self.subTest(message=message),
+                self.assertRaises(ValueError) as ctx,
+            ):
+                Family().populate_csv(io.StringIO(content))
+            self.assertIn(message, str(ctx.exception))
+
+    def test_cli_renders_example_csv(self):
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT), "-a", "Louis XIV", str(CSV_EXAMPLE)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.startswith("digraph {"))
+
+    def test_cli_reports_csv_errors_cleanly(self):
+        res = run_cli("name,father\nKid,Parent\n", suffix=".csv")
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("CSV line 2", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
 
 
 if __name__ == "__main__":
